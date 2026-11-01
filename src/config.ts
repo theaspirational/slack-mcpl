@@ -2,6 +2,7 @@ import { paginationSettings, PAGE_SETTINGS, type PaginationLimits } from './pagi
 import { parseAccessPolicy, type SlackAccessPolicyConfig } from './access-policy.js';
 import { SLACK_ID } from './slack-angle.js';
 import { toolDefinitions, validateDisabledTools } from './tools.js';
+import { PathUploadReader, validatePathUploadPolicy, type PathUploadPolicy } from './upload-path.js';
 
 const BOT_MESSAGE_ID = new RegExp(`^[BUW]${SLACK_ID}$`);
 
@@ -46,6 +47,7 @@ export interface StartupSettings {
   ackReaction: string | undefined;
   botMessages: BotMessagePolicy | undefined;
   backscrollLimit: number;
+  pathUploads?: PathUploadPolicy;
 }
 
 export function startupSettings(
@@ -119,10 +121,26 @@ export function startupSettings(
     // With a policy, refusals never echo values (a pasted credential would otherwise reach stderr).
     return { refusal: accessPolicy ? (err as Error).message.replace(/, got .*$/s, '; value omitted') : (err as Error).message };
   }
+  let pathUploads: PathUploadPolicy | undefined;
+  if (env.SLACK_PATH_UPLOADS !== undefined) {
+    // Neither JSON errors nor filesystem diagnostics may echo operator input.
+    try { pathUploads = validatePathUploadPolicy(JSON.parse(env.SLACK_PATH_UPLOADS)); }
+    catch {
+      return { refusal: 'SLACK_PATH_UPLOADS must configure restricted directories or explicit unrestricted mode, with optional maxBytes from 1 to 1073741824, as JSON' };
+    }
+    try {
+      // Check roots and runtime support before connectSlack can authenticate.
+      // The server owns its own pinned roots for its lifetime, not this probe.
+      new PathUploadReader(pathUploads).close();
+    } catch {
+      return { refusal: 'SLACK_PATH_UPLOADS requires Linux/macOS; restricted mode also requires Python 3.9+, descriptor-path support and readable directory roots' };
+    }
+  }
   const ackReaction = env.SLACK_ACK_REACTION?.replace(/:/g, '').trim() || undefined;
   return {
     settings: { ...(Object.values(PAGE_SETTINGS).some(name => env[name] !== undefined) ? { pagination } : {}), useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disabledTools, disableDms, subscribeMemberChannels, ackReaction, botMessages, backscrollLimit,
-      ...(accessPolicy ? { accessPolicy } : {}) },
+      ...(accessPolicy ? { accessPolicy } : {}),
+      ...(pathUploads === undefined ? {} : { pathUploads }) },
   };
 }
 
