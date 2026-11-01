@@ -32,7 +32,8 @@
  *   SLACK_SUBSCRIPTIONS_FILE - Optional: JSON file persisting ambient-channel
  *                       subscriptions across restarts
  *   SLACK_BACKSCROLL_LIMIT   - Optional: messages fetched for addressed delivery
- *                       before any accepted delivery in that conversation (default 50)
+ *                       before any accepted delivery in that conversation
+ *                       (0–1000; default 50; 0 = off)
  */
 
 import * as net from 'node:net';
@@ -50,7 +51,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const { useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disableDms, subscribeMemberChannels, ackReaction,
-    accessPolicy, pagination, botMessages } =
+    accessPolicy, pagination, botMessages, backscrollLimit } =
     startup.settings;
 
   // Connect Slack first: auth.test resolves the bot's identity, then Socket
@@ -59,6 +60,7 @@ async function main(): Promise<void> {
     accessPolicy, dmUsers, sendChannels, disableDms, botMessages });
   const server = new SlackMcplServer(slack, {
     subscribeMemberChannels,
+    backscrollLimit,
   });
   await slack.start();
   console.error(
@@ -76,10 +78,11 @@ async function main(): Promise<void> {
       'find_user searches the workspace directory with users:read, outside conversation confinement.' +
       (botStatus ? ` ${botStatus}` : ''),
     );
+    console.error(`[slack-mcpl] backscroll: ${backscrollLimit === 0 ? 'off' : backscrollLimit}`);
   }
   else console.error(
     `[slack-mcpl] writes: ${sendChannels?.length ? `only ${sendChannels.join(', ')}` : 'anywhere'}; ` +
-      `DMs: ${disableDms ? 'off' : 'on'}` +
+      `DMs: ${disableDms ? 'off' : 'on'}; backscroll: ${backscrollLimit === 0 ? 'off' : backscrollLimit}` +
       (botStatus ? `; ${botStatus}` : ''),
   );
 

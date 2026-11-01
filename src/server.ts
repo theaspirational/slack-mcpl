@@ -334,10 +334,12 @@ export class SlackMcplServer {
   private lastChannelId: string | null = null;
 
   /** How many backscroll messages to fetch for an addressed delivery when no
-   *  delivery in the conversation has yet been accepted. Read SLACK_BACKSCROLL_LIMIT
-   *  once on first use, sharing the result across server instances. */
+   *  delivery in the conversation has yet been accepted; zero disables it.
+   *  The CLI passes SLACK_BACKSCROLL_LIMIT parsed strictly at startup
+   *  (backscrollLimit); without that option, read SLACK_BACKSCROLL_LIMIT once
+   *  on first use, sharing the result across server instances. */
   private get backscrollLimit(): number {
-    return backscrollLimit ??= readBackscrollLimit();
+    return this.opts?.backscrollLimit ?? (backscrollLimit ??= readBackscrollLimit());
   }
 
   /** Conversations muted with unsubscribe_channel while every member channel
@@ -354,7 +356,7 @@ export class SlackMcplServer {
    */
   constructor(
     private slack: SlackAdapter,
-    private opts: { subscribeMemberChannels?: boolean } = {},
+    private opts: { subscribeMemberChannels?: boolean; backscrollLimit?: number } = {},
   ) {
     this.grant = new CapabilityGrant(buildFeatureSets(slack.hasAccessPolicy, !!slack.botMessages));
     // Once for the server's life: the adapter keeps every handler it's
@@ -1923,8 +1925,9 @@ export class SlackMcplServer {
     }
 
     // Fetch context for addressed delivery before any accepted delivery in
-    // this conversation for this peer. A rejected delivery can fetch again;
-    // an accepted ambient delivery suppresses later initial backscroll.
+    // this conversation for this peer, unless the backscroll limit is 0. A
+    // rejected delivery can fetch again; an accepted ambient delivery
+    // suppresses later initial backscroll.
     // Auto-subscription and the watermark commit only in taken() below.
     if (!this.slack.hasAccessPolicy) this.ensureSubscriptionsLoaded();
     let isFirstInteraction = !this.forwardedWatermark.has(msg.channelId);
@@ -1933,31 +1936,34 @@ export class SlackMcplServer {
     let meta: Awaited<ReturnType<typeof this.slack.getConversationMeta>> | undefined;
     let backscroll: Awaited<ReturnType<typeof this.slack.fetchHistory>>['messages'] = [];
     let backscrollTruncated = false;
+    const backscrollLimit = this.backscrollLimit;
     if (isFirstInteraction && isAddressed) {
-      const backscrollAbort = new AbortController();
-      this.backscrollAborts.add(backscrollAbort);
-      try {
-        const res = await this.deliveryLookup(this.slack.fetchHistory(msg.channelId, {
-          limit: this.backscrollLimit,
-          signal: backscrollAbort.signal,
-          latest: msg.id, // never include the triggering message itself
-        }), `the backscroll for message ${msg.id} in ${msg.channelId}`,
-          this.slack.hasAccessPolicy ? 'omitting optional backscroll; final delivery admission still applies' : undefined,
-          () => backscrollAbort.abort());
-        backscrollTruncated = res.stopReason === 'page_limit';
-        // Always exclude our own user ID. Exclude our bot ID only with
-        // bot delivery opted in; unset preserves legacy user-less own posts.
-        backscroll = res.messages.filter((m) => m.authorId !== this.slack.botUserId &&
-          (!this.slack.botMessages || !this.slack.botId || m.authorBotId !== this.slack.botId));
-      } catch (err) {
-        // Optional content failure is not itself a delivery failure. Its
-        // lasting refusal is ordered evidence at the client boundary, so a
-        // transient final check still meets it unless newer evidence won.
-        dbg('backscroll:fetch-failed', { channelId: msg.channelId, error: this.slack.hasAccessPolicy ? policyFailureSummary(err) : (err as Error).message });
-      } finally {
-        this.backscrollAborts.delete(backscrollAbort);
+      if (backscrollLimit > 0) {
+        const backscrollAbort = new AbortController();
+        this.backscrollAborts.add(backscrollAbort);
+        try {
+          const res = await this.deliveryLookup(this.slack.fetchHistory(msg.channelId, {
+            limit: backscrollLimit,
+            signal: backscrollAbort.signal,
+            latest: msg.id, // never include the triggering message itself
+          }), `the backscroll for message ${msg.id} in ${msg.channelId}`,
+            this.slack.hasAccessPolicy ? 'omitting optional backscroll; final delivery admission still applies' : undefined,
+            () => backscrollAbort.abort());
+          backscrollTruncated = res.stopReason === 'page_limit';
+          // Always exclude our own user ID. Exclude our bot ID only with
+          // bot delivery opted in; unset preserves legacy user-less own posts.
+          backscroll = res.messages.filter((m) => m.authorId !== this.slack.botUserId &&
+            (!this.slack.botMessages || !this.slack.botId || m.authorBotId !== this.slack.botId));
+        } catch (err) {
+          // Optional content failure is not itself a delivery failure. Its
+          // lasting refusal is ordered evidence at the client boundary, so a
+          // transient final check still meets it unless newer evidence won.
+          dbg('backscroll:fetch-failed', { channelId: msg.channelId, error: this.slack.hasAccessPolicy ? policyFailureSummary(err) : (err as Error).message });
+        } finally {
+          this.backscrollAborts.delete(backscrollAbort);
+        }
+        if (!isCurrent()) return abandon();
       }
-      if (!isCurrent()) return abandon();
       if (!this.slack.hasAccessPolicy && !msg.isDM) {
         meta = await this.lookUpMeta(msg);
         if (!isCurrent()) return abandon();
