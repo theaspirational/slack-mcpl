@@ -329,3 +329,14 @@ export function buildToolDefinitions(botDelivery = false): ToolDefinition[] {
     return tool;
   });
 }
+
+/** Shared exact-name validation for environment and embedded-server callers. */
+export function validateDisabledTools(names: readonly string[]): void {
+  const unknown = names.find(name => !toolDefinitions.some(tool => tool.name === name));
+  if (unknown !== undefined) {
+    throw new Error(
+      `SLACK_DISABLED_TOOLS names an unknown tool: ${JSON.stringify(unknown)}; tools are ` +
+      toolDefinitions.map(tool => tool.name).join(', '),
+    );
+  }
+}

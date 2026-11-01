@@ -1,6 +1,7 @@
 import { paginationSettings, PAGE_SETTINGS, type PaginationLimits } from './pagination.js';
 import { parseAccessPolicy, type SlackAccessPolicyConfig } from './access-policy.js';
 import { SLACK_ID } from './slack-angle.js';
+import { toolDefinitions, validateDisabledTools } from './tools.js';
 
 const BOT_MESSAGE_ID = new RegExp(`^[BUW]${SLACK_ID}$`);
 
@@ -39,6 +40,7 @@ export interface StartupSettings {
   appToken: string;
   dmUsers: string[] | undefined;
   sendChannels: string[] | undefined;
+  disabledTools: string[];
   disableDms: boolean;
   subscribeMemberChannels: boolean;
   ackReaction: string | undefined;
@@ -98,6 +100,15 @@ export function startupSettings(
     }
   }
   let backscrollLimit: number;
+  const disabledTools = [...new Set(list(env.SLACK_DISABLED_TOOLS) ?? [])];
+  if (env.SLACK_DISABLED_TOOLS !== undefined && disabledTools.length === 0) {
+    return { refusal: `SLACK_DISABLED_TOOLS is set but names no tool: ${JSON.stringify(env.SLACK_DISABLED_TOOLS)}; unset it to keep every tool; tools are ${toolDefinitions.map(tool => tool.name).join(', ')}` };
+  }
+  try {
+    validateDisabledTools(disabledTools);
+  } catch (err) {
+    return { refusal: (err as Error).message };
+  }
   let disableDms: boolean;
   let subscribeMemberChannels: boolean;
   try {
@@ -110,7 +121,7 @@ export function startupSettings(
   }
   const ackReaction = env.SLACK_ACK_REACTION?.replace(/:/g, '').trim() || undefined;
   return {
-    settings: { ...(Object.values(PAGE_SETTINGS).some(name => env[name] !== undefined) ? { pagination } : {}), useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disableDms, subscribeMemberChannels, ackReaction, botMessages, backscrollLimit,
+    settings: { ...(Object.values(PAGE_SETTINGS).some(name => env[name] !== undefined) ? { pagination } : {}), useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disabledTools, disableDms, subscribeMemberChannels, ackReaction, botMessages, backscrollLimit,
       ...(accessPolicy ? { accessPolicy } : {}) },
   };
 }

@@ -22,6 +22,7 @@
  *   SLACK_SUBSCRIBE_MEMBER_CHANNELS - Optional: 'true' makes ambient messages eligible, subject to access admission, from
  *                       every channel the bot is a member of; unsubscribe_channel
  *                       then mutes one
+ *   SLACK_DISABLED_TOOLS - Optional: comma-separated tool names to hide and refuse
  *   SLACK_DISABLE_DMS - Optional additional restriction:
  *                       'true' drops incoming DMs and refuses DM sends
  *                       and DM history reads.
@@ -50,7 +51,7 @@ async function main(): Promise<void> {
     console.error(startup.refusal);
     process.exit(1);
   }
-  const { useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disableDms, subscribeMemberChannels, ackReaction,
+  const { useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disableDms, subscribeMemberChannels, disabledTools, ackReaction,
     accessPolicy, pagination, botMessages, backscrollLimit } =
     startup.settings;
 
@@ -61,6 +62,7 @@ async function main(): Promise<void> {
   const server = new SlackMcplServer(slack, {
     subscribeMemberChannels,
     backscrollLimit,
+    disabledTools,
   });
   await slack.start();
   console.error(
@@ -79,10 +81,11 @@ async function main(): Promise<void> {
       (botStatus ? ` ${botStatus}` : ''),
     );
     console.error(`[slack-mcpl] backscroll: ${backscrollLimit === 0 ? 'off' : backscrollLimit}`);
+    console.error(`[slack-mcpl] tools off: ${disabledTools.join(', ') || 'none'}`);
   }
   else console.error(
     `[slack-mcpl] writes: ${sendChannels?.length ? `only ${sendChannels.join(', ')}` : 'anywhere'}; ` +
-      `DMs: ${disableDms ? 'off' : 'on'}; backscroll: ${backscrollLimit === 0 ? 'off' : backscrollLimit}` +
+      `DMs: ${disableDms ? 'off' : 'on'}; backscroll: ${backscrollLimit === 0 ? 'off' : backscrollLimit}; tools off: ${disabledTools.join(', ') || 'none'}` +
       (botStatus ? `; ${botStatus}` : ''),
   );
 

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { cliInvocation } from './cliHarness.js';
+import { toolDefinitions } from '../src/tools.js';
 import { parseBackscrollLimit, startupSettings } from '../src/config.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -38,10 +40,29 @@ function startWith(vars: Record<string, string>, auth?: Record<string, unknown>)
   });
 }
 
+/** Start the CLI with no inherited SLACK_* settings or real Slack traffic. */
+function startWithHarness(vars: Record<string, string>, allowSlackStartup = false) {
+  const { args, options } = cliInvocation(vars, allowSlackStartup);
+  return spawnSync(process.execPath, args, { ...options, input: '', encoding: 'utf8' });
+}
+
 test('a bad switch stops startup with one line, before Slack is contacted', () => {
   const run = startWith({ SLACK_DISABLE_DMS: 'maybe' });
   assert.equal(run.status, 1);
   assert.equal(run.stderr, 'SLACK_DISABLE_DMS must be true or false, got "maybe"\n');
+});
+
+test('index refuses a bad disabled tool on one line before contacting Slack', () => {
+  const run = startWith({ SLACK_DISABLED_TOOLS: 'send_message,bad\nname' });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.stdout, '');
+  assert.equal(run.stderr, `SLACK_DISABLED_TOOLS names an unknown tool: "bad\\nname"; tools are ${toolDefinitions.map(tool => tool.name).join(', ')}\n`);
+});
+
+test('startup logs that no tools are disabled by default', () => {
+  const run = startWithHarness({}, true);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stderr, /writes: anywhere; DMs: on; backscroll: 50; tools off: none\n/);
 });
 
 test('startup refuses a missing mode, missing tokens and an empty SLACK_SEND_CHANNELS, each with its own line', () => {
@@ -68,6 +89,7 @@ test('startup reads every setting from the command line and the environment', ()
     SLACK_SUBSCRIBE_MEMBER_CHANNELS: '1',
     SLACK_ACK_REACTION: ':eyes:',
     SLACK_BACKSCROLL_LIMIT: ' 7 ',
+    SLACK_DISABLED_TOOLS: 'send_dm,upload_file',
   };
   assert.deepEqual(startupSettings(['--tcp', '4100'], env), {
     settings: {
@@ -77,6 +99,7 @@ test('startup reads every setting from the command line and the environment', ()
       appToken: 'xapp-1',
       dmUsers: ['U1', 'U2'],
       sendChannels: ['C1', 'C2'],
+      disabledTools: ['send_dm', 'upload_file'],
       disableDms: true,
       subscribeMemberChannels: true,
       ackReaction: 'eyes',
@@ -186,5 +209,14 @@ test('bad backscroll stops the CLI with one line before connecting to Slack', ()
     assert.equal(run.status, 1);
     assert.equal(run.stdout, '');
     assert.equal(run.stderr, `SLACK_BACKSCROLL_LIMIT must be an integer from 0 to 1000 (0 turns automatic backscroll off), got ${JSON.stringify(raw)}\n`);
+  }
+});
+
+test('empty disabled-tools restrictions fail before contacting Slack', () => {
+  for (const raw of ['', ' , \t, ']) {
+    const run = startWith({ SLACK_DISABLED_TOOLS: raw });
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, '');
+    assert.equal(run.stderr, `SLACK_DISABLED_TOOLS is set but names no tool: ${JSON.stringify(raw)}; unset it to keep every tool; tools are ${toolDefinitions.map(tool => tool.name).join(', ')}\n`);
   }
 });
