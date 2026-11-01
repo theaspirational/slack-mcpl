@@ -39,3 +39,8 @@ After #66 merges, recapture from a PR's own head only when that PR intentionally
 changes unset-mode behavior, and document the recapture in its description.
 The sibling opt-in tests separately assert the admission-qualified guidance and
 safe registration timers; default parity must not disable those behaviors.
+
+Fork integration (rh-sfm-int): recaptured after merging #57 (+ reactor
+identities). The only differences from the #66 baseline are #57's intended
+unset-mode changes: the `remove_reaction` tool and the reaction fields the
+`fetch_history`/`fetch_thread` descriptions document.

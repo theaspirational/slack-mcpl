@@ -233,6 +233,9 @@ export function historyRecord(m: HistoryMessage, policyAttachments = false) {
     content: m.content,
     ...(m.threadTs ? { threadTs: m.threadTs } : {}),
     rootTs: m.rootTs,
+    ...(m.reactions?.length ? { reactions: m.reactions } : {}),
+    ...(m.reactionsOmitted ? { reactionsOmitted: m.reactionsOmitted } : {}),
+    ...(m.reactionsIncomplete ? { reactionsIncomplete: true } : {}),
     ...(m.replyCount !== undefined ? { replyCount: m.replyCount } : {}),
     ...(m.attachments.length > 0
       ? {
