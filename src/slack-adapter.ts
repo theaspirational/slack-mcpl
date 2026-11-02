@@ -568,7 +568,8 @@ export interface HistoryMessage {
   rootTs: string;
   /** Its replies, when Slack gives a count; missing means unknown. */
   replyCount?: number;
-  reactions?: Array<{ name: string; count?: number; own?: boolean }>;
+  reactions?: Array<{ name: string; count?: number; own?: boolean;
+    users?: Array<{ id: string; name?: string }>; usersOmitted?: number; usersUnknown?: number }>;
   reactionsOmitted?: number;
   reactionsIncomplete?: boolean;
   timestamp: Date;
@@ -2753,8 +2754,36 @@ export class SlackAdapter {
         (r): r is { name: string; count?: unknown; users?: unknown } =>
           r !== null && typeof r === 'object' && !Array.isArray(r) && typeof r.name === 'string' && r.name.trim().length > 0,
       ) : [];
-      const reactionsIncomplete = msg.reactions !== undefined &&
+      let reactionsIncomplete = msg.reactions !== undefined &&
         (!Array.isArray(msg.reactions) || reactions.length !== msg.reactions.length);
+      const projectedReactions = reactions.slice(0, 20).map((r) => {
+        const count = typeof r.count === 'number' && Number.isSafeInteger(r.count) && r.count >= 0 ? r.count : undefined;
+        const users = Array.isArray(r.users) ? r.users : undefined;
+        const own = this.botUserId === null || !users ? undefined
+          : users.includes(this.botUserId) ? true
+          : count !== undefined && users.length === count && new Set(users).size === count && users.every((u) => typeof u === 'string' && /^[UW][A-Z0-9]+$/.test(u)) ? false
+          : undefined;
+        // Identity comes only from Slack's list, never from cached names.
+        const validUsers = users && users.findIndex((u) => typeof u !== 'string' || !/^[UW][A-Z0-9]+$/.test(u)) === -1
+          ? users as string[] : undefined;
+        const consistent = validUsers !== undefined && count !== undefined &&
+          new Set(validUsers).size === validUsers.length && count >= validUsers.length;
+        if (('users' in r && !validUsers) || (validUsers && !consistent)) reactionsIncomplete = true;
+        const actors = validUsers?.slice(0, 50).map((id) => {
+          const name: unknown = this.userNameCache.get(id);
+          // Narrow sanitising decision for optional, untrusted reactor decoration:
+          // omit unsafe/oversized names, not IDs. With /u, the surrogate range
+          // matches lone surrogates only; valid astral pairs remain allowed.
+          const safeName = typeof name === 'string' && name.length > 0 && name.length <= 80 && name !== id &&
+            !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(name);
+          return { id, ...(safeName ? { name: name as string } : {}) };
+        });
+        return { name: r.name, ...(count !== undefined ? { count } : {}), ...(own !== undefined ? { own } : {}),
+          ...(actors ? { users: actors } : {}),
+          ...(validUsers && validUsers.length > 50 ? { usersOmitted: validUsers.length - 50 } : {}),
+          ...(consistent && count > validUsers.length ? { usersUnknown: count - validUsers.length } : {}),
+        };
+      });
       return {
       id,
       authorId: msg.user,
@@ -2764,15 +2793,7 @@ export class SlackAdapter {
       // Bound metadata per message; historyRecord includes it in maxBytes.
       ...(reactionsIncomplete ? { reactionsIncomplete: true } : {}),
       ...(reactions.length ? {
-        reactions: reactions.slice(0, 20).map((r) => {
-          const count = typeof r.count === 'number' && Number.isSafeInteger(r.count) && r.count >= 0 ? r.count : undefined;
-          const users = Array.isArray(r.users) ? r.users : undefined;
-          const own = this.botUserId === null || !users ? undefined
-            : users.includes(this.botUserId) ? true
-            : count !== undefined && users.length === count && new Set(users).size === count && users.every((u) => typeof u === 'string' && /^[UW][A-Z0-9]+$/.test(u)) ? false
-            : undefined;
-          return { name: r.name, ...(count !== undefined ? { count } : {}), ...(own !== undefined ? { own } : {}) };
-        }),
+        reactions: projectedReactions,
         ...(reactions.length > 20 ? { reactionsOmitted: reactions.length - 20 } : {}),
       } : {}),
       threadTs: msg.thread_ts && msg.thread_ts !== msg.ts ? msg.thread_ts : undefined,
