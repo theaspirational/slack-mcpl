@@ -1029,7 +1029,8 @@ export function stderrLogger(client: string): Logger {
  * with SLACK_CLIENT_OPTIONS. Socket Mode's client builds a Web API client of
  * its own, for apps.connections.open, and gives it the same logger.
  * `slackApiUrl` is Slack's own unless given, as a test gives its local
- * endpoint.
+ * endpoint or an operator SLACK_API_URL (a loopback stand-in for Slack,
+ * checked by parseSlackApiUrl); each of the three clients gets it.
  */
 export function slackClients(
   botToken: string,

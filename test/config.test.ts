@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toolDefinitions } from '../src/tools.js';
-import { booleanFlag, startupSettings } from '../src/config.js';
+import { booleanFlag, parseSlackApiUrl, startupSettings } from '../src/config.js';
 import { parseAccessPolicy } from '../src/access-policy.js';
 
 test('bot message policy defaults off and accepts all or bot/user IDs', () => {
@@ -147,5 +147,89 @@ test('a present disabled-tools value must name at least one tool', () => {
     assert.deepEqual(startupSettings(['--stdio'], { ...tokens, SLACK_DISABLED_TOOLS: raw }), {
       refusal: `SLACK_DISABLED_TOOLS is set but names no tool: ${JSON.stringify(raw)}; unset it to keep every tool; tools are ${toolDefinitions.map(tool => tool.name).join(', ')}`,
     });
+  }
+});
+
+test('SLACK_API_URL is absent unless set, and takes a loopback http(s) URL, with a trailing slash added', () => {
+  const env = { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_APP_TOKEN: 'xapp-test' };
+  const unset = startupSettings(['--stdio'], env);
+  assert.ok('settings' in unset);
+  assert.equal('slackApiUrl' in unset.settings, false);
+  for (const [raw, expected] of [
+    ['http://127.0.0.1:8080/api/', 'http://127.0.0.1:8080/api/'],
+    ['http://127.0.0.1:8080/api', 'http://127.0.0.1:8080/api/'],
+    ['http://127.0.0.1:8080', 'http://127.0.0.1:8080/'],
+    [' https://localhost/slack/api ', 'https://localhost/slack/api/'],
+    ['http://LOCALHOST:9/', 'http://localhost:9/'],
+    ['http://[::1]:4000/api/', 'http://[::1]:4000/api/'],
+    ['HTTPS://LocalHost:65535/v1.2/slack_api-x~/', 'https://localhost:65535/v1.2/slack_api-x~/'],
+    ['http://localhost:80/api', 'http://localhost/api/'],
+    ['\thttp://127.0.0.1:8080/api/\n', 'http://127.0.0.1:8080/api/'],
+  ] as const) {
+    assert.equal(parseSlackApiUrl(raw), expected, raw);
+    const started = startupSettings(['--stdio'], { ...env, SLACK_API_URL: raw });
+    assert.ok('settings' in started, raw);
+    assert.equal(started.settings.slackApiUrl, expected);
+  }
+});
+
+test('SLACK_API_URL refuses anything but a loopback http(s) URL, naming the variable and never echoing the value', () => {
+  const env = { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_APP_TOKEN: 'xapp-test' };
+  for (const [raw, why] of [
+    ['', /is not a URL/],
+    ['127.0.0.1:8080', /is not a URL/],
+    ['localhost', /is not a URL/],
+    ['ftp://127.0.0.1/api/', /must use http or https/],
+    ['ws://127.0.0.1/api/', /must use http or https/],
+    ['https://slack.com/api/', /must name a loopback host/],
+    ['http://127.0.0.2/api/', /must name a loopback host/],
+    ['http://0.0.0.0/api/', /must name a loopback host/],
+    ['http://10.0.0.1/api/', /must name a loopback host/],
+    ['http://localhost.evil.example/api/', /must name a loopback host/],
+    ['http://127.0.0.1.nip.io/api/', /must name a loopback host/],
+    ['http://[::ffff:7f00:1]/api/', /must name a loopback host/],
+    ['http://user:xoxp-secret@127.0.0.1/api/', /must not carry credentials/],
+    ['http://127.0.0.1/api/?token=xoxp-secret', /must not carry a query or fragment/],
+    ['http://127.0.0.1/api/?', /must not carry a query or fragment/],
+    ['http://127.0.0.1/api/#x', /must not carry a query or fragment/],
+    // Spellings WHATWG URL parsing would repair into an accepted URL.
+    ['http://@127.0.0.1:8080/api/', /must not carry credentials/],
+    ['http://:@127.0.0.1:8080/api/', /must not carry credentials/],
+    ['http:///127.0.0.1:8080/api/', /must be written plainly/],
+    ['http:////127.0.0.1:8080/api/', /must be written plainly/],
+    ['http:127.0.0.1:8080/api/', /must be written plainly/],
+    ['http:/127.0.0.1:8080/api/', /must be written plainly/],
+    ['http:\\127.0.0.1:8080\\api\\', /must be written plainly/],
+    ['http://127.0.0.1:8080\\api/', /must be written plainly/],
+    ['http:/\\127.0.0.1:8080/api/', /must be written plainly/],
+    ['http://127.0.0.1:8080//api/', /must be written plainly/],
+    ['http://127.0.0.1:8080/api//', /must be written plainly/],
+    ['http://127.0.0.1:8080/../api/', /must be written plainly/],
+    ['http://127.0.0.1:8080/api/./', /must be written plainly/],
+    ['http://127.0.0.1:8080/api/..', /must be written plainly/],
+    ['http://127.0.0.1:8080/%2e%2e/api/', /must be written plainly/],
+    ['http://127.0.0.1:8080/a%70i/', /must be written plainly/],
+    ['http://127.0.0.1:8080/a pi/', /must be written plainly/],
+    ['http://127.0.0.1:8080/a\tpi/', /must be written plainly/],
+    ['http://127.0.0.1:8080/api\n/', /must be written plainly/],
+    ['ht\ttp://127.0.0.1:8080/api/', /must be written plainly/],
+    ['http://127.0.\n0.1:8080/api/', /must be written plainly/],
+    ['http://127.0.0.1:80\r80/api/', /must be written plainly/],
+    ['http://127.0.0.1:/api/', /must be written plainly/],
+    ['http://127.0.0.1:08080/api/', /must be written plainly/],
+    ['http://127.1:8080/api/', /must be written plainly/],
+    ['http://0x7f.0.0.1:8080/api/', /must be written plainly/],
+    ['http://2130706433:8080/api/', /must be written plainly/],
+    ['http://0177.0.0.1:8080/api/', /must be written plainly/],
+    ['http://[0:0:0:0:0:0:0:1]:8080/api/', /must be written plainly/],
+    ['http://loc%61lhost:8080/api/', /must be written plainly/],
+  ] as const) {
+    const started = startupSettings(['--stdio'], { ...env, SLACK_API_URL: raw });
+    assert.ok('refusal' in started, raw);
+    assert.match(started.refusal, /^SLACK_API_URL /, raw);
+    assert.match(started.refusal, why, raw);
+    assert.match(started.refusal, /loopback/);
+    assert.doesNotMatch(started.refusal, /secret|evil|nip\.io|slack\.com|10\.0\.0\.1/, raw);
+    assert.throws(() => parseSlackApiUrl(raw), raw);
   }
 });

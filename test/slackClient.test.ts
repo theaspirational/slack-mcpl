@@ -169,6 +169,19 @@ test("every client connectSlack builds logs to stderr, so a rate limit at launch
   assert.doesNotMatch(stderr, /\(debug\)/);
 });
 
+test('every Slack Web API client connectSlack builds uses the Slack API URL given, and Slack\'s own without one', () => {
+  // Socket Mode's client builds a WebClient of its own, from clientOptions,
+  // for apps.connections.open. Each URL is a private field, read here.
+  type Clients = ReturnType<typeof slackClients>;
+  const urls = ({ auth, web, socket }: Clients) => [
+    (auth as unknown as { slackApiUrl: string }).slackApiUrl,
+    (web as unknown as { slackApiUrl: string }).slackApiUrl,
+    (socket as unknown as { webClient: { slackApiUrl: string } }).webClient.slackApiUrl,
+  ];
+  assert.deepEqual(urls(slackClients('xoxb-test', 'xapp-test', 'http://127.0.0.1:9/api/')), Array(3).fill('http://127.0.0.1:9/api/'));
+  assert.deepEqual(urls(slackClients('xoxb-test', 'xapp-test')), Array(3).fill('https://slack.com/api/'));
+});
+
 test("the adapter's client logs to stderr too, and is built against the Slack API URL given", () => {
   // Of its lines at info, the one this server's requests could reach is the
   // rate limit's "Will retry", which rejectRateLimitedCalls skips. Its logger

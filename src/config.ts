@@ -29,6 +29,50 @@ export function booleanFlag(name: string, raw: string | undefined): boolean {
   throw new Error(`${name} must be true or false, got ${JSON.stringify(raw)}`);
 }
 
+/** Hosts SLACK_API_URL may name: this machine only, as WHATWG URL parsing
+ *  normalizes them (`[::1]` keeps its brackets; `LOCALHOST` is lowercased). */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
+/** The only spelling SLACK_API_URL is taken in, checked on the value after
+ *  trimming surrounding whitespace (nothing else is stripped) so WHATWG URL
+ *  parsing cannot repair a different one into it: http(s):// and a loopback
+ *  host written as above (scheme and host letters in any case), an optional port without leading zeros, and an
+ *  optional path of plain segments. Empty userinfo (`http://@127.0.0.1/`),
+ *  extra or back slashes, embedded tabs or newlines, empty or dot segments,
+ *  percent-escapes and shorthand addresses (`127.1`, `0x7f.0.0.1`,
+ *  `[0:0:0:0:0:0:0:1]`) are all refused rather than normalized. */
+const PLAIN_SLACK_API_URL = /^https?:\/\/(?:127\.0\.0\.1|\[::1\]|localhost)(?::[1-9][0-9]{0,4})?(?:\/(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+\/)*(?:(?!\.{1,2}$)[A-Za-z0-9._~-]+)?)?$/i;
+
+/** Parse SLACK_API_URL, the test seam that points every Slack Web API client
+ *  at a local stand-in for Slack. Unset is Slack's own (undefined). A set value
+ *  must be an http(s) URL on a loopback host, with an optional port and a plain
+ *  path (segments of A-Za-z0-9._~- only), and
+ *  no credentials, query or fragment (the clients append the method name to it),
+ *  written as such: a raw value URL parsing would only accept after repairing
+ *  it is refused (PLAIN_SLACK_API_URL). Surrounding whitespace is trimmed first.
+ *  The accepted value is returned normalized by URL parsing (scheme and host
+ *  lowercased, a default port dropped) with a trailing slash on the path, as
+ *  the Web API client would add. Refusals
+ *  never echo the value, which could carry a credential. */
+export function parseSlackApiUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const refuse = (why: string) => new Error(
+    `SLACK_API_URL ${why}; it is a test seam that only takes a loopback http(s) URL such as http://127.0.0.1:8080/api/ ` +
+    '(host 127.0.0.1, [::1] or localhost); unset it to use Slack; value omitted',
+  );
+  const plain = raw.trim();
+  let url: URL;
+  try { url = new URL(plain); }
+  catch { throw refuse('is not a URL'); }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw refuse('must use http or https');
+  if (!LOOPBACK_HOSTS.has(url.hostname)) throw refuse('must name a loopback host');
+  if (url.username || url.password || plain.includes('@')) throw refuse('must not carry credentials');
+  if (url.search || url.hash || plain.includes('?') || plain.includes('#')) throw refuse('must not carry a query or fragment');
+  if (!PLAIN_SLACK_API_URL.test(plain)) throw refuse('must be written plainly as http(s)://host[:port][/path], which URL parsing would otherwise repair');
+  if (!url.pathname.endsWith('/')) url.pathname += '/';
+  return url.href;
+}
+
 /** Other bots admitted to live delivery: all, or bot/user IDs. */
 export type BotMessagePolicy = 'all' | string[];
 
@@ -48,6 +92,8 @@ export interface StartupSettings {
   botMessages: BotMessagePolicy | undefined;
   backscrollLimit: number;
   pathUploads?: PathUploadPolicy;
+  /** SLACK_API_URL: a loopback stand-in for Slack's Web API; absent is Slack's own. */
+  slackApiUrl?: string;
 }
 
 export function startupSettings(
@@ -62,6 +108,10 @@ export function startupSettings(
   const botToken = env.SLACK_BOT_TOKEN;
   const appToken = env.SLACK_APP_TOKEN;
   if (!botToken || !appToken) return { refusal: 'SLACK_BOT_TOKEN and SLACK_APP_TOKEN environment variables are required' };
+
+  let slackApiUrl: string | undefined;
+  try { slackApiUrl = parseSlackApiUrl(env.SLACK_API_URL); }
+  catch (err) { return { refusal: (err as Error).message }; }
 
   let pagination: Readonly<PaginationLimits>;
   try { pagination = paginationSettings(env); }
@@ -140,7 +190,8 @@ export function startupSettings(
   return {
     settings: { ...(Object.values(PAGE_SETTINGS).some(name => env[name] !== undefined) ? { pagination } : {}), useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disabledTools, disableDms, subscribeMemberChannels, ackReaction, botMessages, backscrollLimit,
       ...(accessPolicy ? { accessPolicy } : {}),
-      ...(pathUploads === undefined ? {} : { pathUploads }) },
+      ...(pathUploads === undefined ? {} : { pathUploads }),
+      ...(slackApiUrl === undefined ? {} : { slackApiUrl }) },
   };
 }
 

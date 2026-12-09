@@ -37,6 +37,8 @@
  *   SLACK_BACKSCROLL_LIMIT   - Optional: messages fetched for addressed delivery
  *                       before any accepted delivery in that conversation
  *                       (0–1000; default 50; 0 = off)
+ *   SLACK_API_URL - Optional test seam: a loopback http(s) URL (127.0.0.1, [::1]
+ *                       or localhost) every Slack Web API client uses instead of Slack's
  */
 
 import * as net from 'node:net';
@@ -54,13 +56,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const { useStdio, tcpPort, botToken, appToken, dmUsers, sendChannels, disableDms, subscribeMemberChannels, disabledTools, ackReaction,
-    accessPolicy, pagination, botMessages, backscrollLimit, pathUploads } =
+    accessPolicy, pagination, botMessages, backscrollLimit, pathUploads, slackApiUrl } =
     startup.settings;
 
+  if (slackApiUrl) console.error(`[slack-mcpl] Slack Web API: ${slackApiUrl} (SLACK_API_URL test seam, not Slack)`);
   // Connect Slack first: auth.test resolves the bot's identity, then Socket
   // Mode comes up so no events are missed once the host attaches.
   const slack = await connectSlack({ botToken, appToken, ackReaction, pagination,
-    accessPolicy, dmUsers, sendChannels, disableDms, botMessages });
+    accessPolicy, dmUsers, sendChannels, disableDms, botMessages }, slackApiUrl);
   const server = new SlackMcplServer(slack, {
     subscribeMemberChannels,
     backscrollLimit,

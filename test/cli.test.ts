@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cliInvocation } from './cliHarness.js';
+import { fakeSlackApi } from './slackApi.js';
 import { toolDefinitions } from '../src/tools.js';
 import { parseBackscrollLimit, startupSettings } from '../src/config.js';
 
@@ -219,4 +220,83 @@ test('empty disabled-tools restrictions fail before contacting Slack', () => {
     assert.equal(run.stdout, '');
     assert.equal(run.stderr, `SLACK_DISABLED_TOOLS is set but names no tool: ${JSON.stringify(raw)}; unset it to keep every tool; tools are ${toolDefinitions.map(tool => tool.name).join(', ')}\n`);
   }
+});
+
+test('SLACK_API_URL off loopback stops startup on one line naming the variable, before Slack is contacted', () => {
+  const run = startWith({ SLACK_API_URL: 'https://slack.example/api/' });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.stdout, '');
+  assert.match(run.stderr, /^SLACK_API_URL must name a loopback host; [^\n]*\n$/);
+  assert.doesNotMatch(run.stderr, /slack\.example/);
+});
+
+test("SLACK_API_URL reaches the real CLI's clients: auth.test and Socket Mode's apps.connections.open go to the local endpoint", { timeout: 60_000 }, async (t) => {
+  // No SDK patches: the entry point, connectSlack and Socket Mode run as an
+  // operator's would. The endpoint refuses Socket Mode's connection, which
+  // ends startup, so the process exits once both clients have called it.
+  const api = await fakeSlackApi();
+  t.after(() => api.close());
+  api.answerFor('auth.test', { body: { ok: true, user_id: 'UBOT', team: 'acme' } });
+  api.answerFor('apps.connections.open', { body: { ok: false, error: 'invalid_auth' } });
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.toUpperCase().startsWith('SLACK_') && !['NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'NODE_OPTIONS'].includes(key.toUpperCase())) env[key] = value;
+  }
+  // Given without its trailing slash, which startup adds.
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', '--stdio'], {
+    cwd: root,
+    env: { ...env, SLACK_BOT_TOKEN: 'xoxb-0-test', SLACK_APP_TOKEN: 'xapp-0-test', SLACK_API_URL: api.url.replace(/\/$/, '') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    signal: t.signal,
+  });
+  t.after(() => child.kill('SIGKILL'));
+  let stdout = '';
+  let stderr = '';
+  child.on('error', (err) => { stderr += `\n${String(err)}`; });
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  assert.equal(code, 1, stderr);
+  assert.equal(stdout, '');
+  assert.deepEqual(api.calls.filter((m) => m === 'auth.test' || m === 'apps.connections.open'), ['auth.test', 'apps.connections.open']);
+  assert.ok(stderr.split('\n').includes(`[slack-mcpl] Slack Web API: ${api.url} (SLACK_API_URL test seam, not Slack)`), stderr);
+});
+
+test('SLACK_API_URL spellings URL parsing would repair stop startup before any Slack client calls the endpoint', { timeout: 120_000 }, async (t) => {
+  // A live local endpoint, so a value that slipped through would show up as a call.
+  const api = await fakeSlackApi();
+  t.after(() => api.close());
+  api.answerFor('auth.test', { body: { ok: true, user_id: 'UBOT', team: 'acme' } });
+  api.answerFor('apps.connections.open', { body: { ok: false, error: 'invalid_auth' } });
+  const { host, pathname } = new URL(api.url);
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.toUpperCase().startsWith('SLACK_') && !['NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'NODE_OPTIONS'].includes(key.toUpperCase())) env[key] = value;
+  }
+  for (const [raw, why] of [
+    [`http://@${host}${pathname}`, /must not carry credentials/],
+    [`http:///${host}${pathname}`, /must be written plainly/],
+    [`http:\\\\${host}${pathname}`, /must be written plainly/],
+    [`http://${host}/\t${pathname.slice(1)}`, /must be written plainly/],
+  ] as const) {
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', '--stdio'], {
+      cwd: root,
+      env: { ...env, SLACK_BOT_TOKEN: 'xoxb-0-test', SLACK_APP_TOKEN: 'xapp-0-test', SLACK_API_URL: raw },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      signal: t.signal,
+    });
+    t.after(() => child.kill('SIGKILL'));
+    let stdout = '';
+    let stderr = '';
+    child.on('error', (err) => { stderr += `\n${String(err)}`; });
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 1, `${JSON.stringify(raw)}: ${stderr}`);
+    assert.equal(stdout, '', raw);
+    assert.match(stderr, /^SLACK_API_URL [^\n]*\n$/, raw);
+    assert.match(stderr, why, raw);
+    assert.equal(stderr.includes(host), false, raw);
+  }
+  assert.deepEqual(api.calls, []);
 });
